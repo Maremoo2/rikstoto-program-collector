@@ -90,6 +90,20 @@ def _classify(day: str, manifest: dict) -> dict[str, Any]:
     }
 
 
+def program_sport_type(day: str, manifest: dict, meeting_id: str) -> tuple[str | None, str]:
+    """Use typed calendar evidence for the program route, never PDF comments."""
+    classes = _classify(day, manifest)
+    if meeting_id in classes["conflicts"]:
+        return None, "SOURCE_CLASSIFICATION_CONFLICT"
+    record = classes["typed"].get(meeting_id)
+    if record is None or len(record["sports"]) != 1:
+        return None, "SPORT_TYPE_UNVERIFIED"
+    sport = next(iter(record["sports"]))
+    if sport not in {"T", "G"}:
+        return None, "SPORT_TYPE_UNSUPPORTED"
+    return sport, "SOURCE_TYPED"
+
+
 def collection_order(day: str, manifest: dict, meeting_ids: set[str]) -> list[str]:
     """Prefer source-typed NO/SE physical trotting, never guess from IDs.
 

@@ -33,7 +33,7 @@ from .composite_audit import audit_composite_lineage
 from .homepage_schedule import homepage_racedays, schedule_comparison
 from .source_integrity import archive_json_bytes, write_original_bytes_once
 from .source_quality import summarize_source_quality
-from .no_se_calendar import audit_no_se_trot_discovery, collection_order
+from .no_se_calendar import audit_no_se_trot_discovery, collection_order, program_sport_type
 
 OSLO = ZoneInfo("Europe/Oslo")
 MEETING_ID = re.compile(r"\b[A-Z0-9]{1,14}_[A-Z]{2,4}_(20\d{2}-\d{2}-\d{2})\b", re.I)
@@ -520,12 +520,14 @@ async def archive_day(day, out, *, max_meetings=18, max_races=18, seed_meetings=
                     if record["race_numbers"]:
                         if len(record["race_numbers"]) > max_races:
                             warnings.append(f"RACE_LIMIT_EXCEEDED:{meeting}")
-                        # The V/trot route is known from an observed Norwegian
-                        # trotting race, not a documented universal gallop API.
-                        is_trot = (record["program_pdf"] == "PDF_TEXT_OK"
-                                   and "galopp" not in
-                                   (mdir / "full_program.txt").read_text(encoding="utf-8")[:1000].casefold())
-                        if is_trot:
+                        # The observed V/trot route applies only to source-typed trot.
+                        # A trotter's historical gallop comment is not a sport code.
+                        sport, sport_status = program_sport_type(day, manifest, meeting)
+                        record["program_route_sport_type"] = sport
+                        record["program_route_sport_status"] = sport_status
+                        if sport is None:
+                            warnings.append(f"PROGRAM_ROUTE_{sport_status}:{meeting}")
+                        if sport == "T" and record["program_pdf"] == "PDF_TEXT_OK":
                             for n in record["race_numbers"][:max_races]:
                                 endpoint = f"{base}/api/game/program/{meeting}/V/trot/{n}"
                                 await request(ctx, robots, endpoint, mdir / f"race_{n:02}.json", logs)

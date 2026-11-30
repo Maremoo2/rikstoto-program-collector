@@ -2,7 +2,7 @@
 import copy
 
 from collector.calendar_audit import calendar_racedays
-from collector.no_se_calendar import audit_no_se_trot_discovery, collection_order
+from collector.no_se_calendar import audit_no_se_trot_discovery, collection_order, program_sport_type
 
 
 DAY = "2026-10-29"
@@ -182,3 +182,27 @@ def test_date_api_missing_known_target_is_explicit_disagreement():
     r = audit_no_se_trot_discovery(m)
     assert r["candidate_ids_absent_from_date_api"] == ["S1_NR_" + DAY]
     assert "SOURCE_CANDIDATES_ABSENT_FROM_DATE_API" in r["blockers"]
+
+
+def test_program_route_uses_typed_sport_including_non_target_trot():
+    m = sample()
+    assert program_sport_type(DAY, m, "BT_NR_" + DAY) == ("T", "SOURCE_TYPED")
+    assert program_sport_type(DAY, m, "S2_NR_" + DAY) == ("T", "SOURCE_TYPED")
+    assert program_sport_type(DAY, m, "S3_NR_" + DAY) == ("G", "SOURCE_TYPED")
+    assert program_sport_type(DAY, m, "X1_NR_" + DAY) == ("T", "SOURCE_TYPED")
+
+
+def test_program_route_fails_closed_on_unknown_or_conflicting_sport():
+    m = sample()
+    assert program_sport_type(DAY, m, "S9_NR_" + DAY) == (None, "SPORT_TYPE_UNVERIFIED")
+    m["public_racedays_api"] = copy.deepcopy(m["public_racedays_api"])
+    m["public_racedays_api"]["BT_NR_" + DAY]["sport_type"] = "G"
+    assert program_sport_type(DAY, m, "BT_NR_" + DAY) == (
+        None, "SOURCE_CLASSIFICATION_CONFLICT")
+
+
+def test_program_route_rejects_unsupported_sport():
+    m = sample()
+    for source in (m["public_racedays_api"], m["homepage_spa_racedays"]["meetings"]):
+        source["BT_NR_" + DAY]["sport_type"] = "X"
+    assert program_sport_type(DAY, m, "BT_NR_" + DAY) == (None, "SPORT_TYPE_UNSUPPORTED")
