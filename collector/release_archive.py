@@ -12,7 +12,7 @@ import json
 import re
 import sys
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 MAX_UNCOMPRESSED_BYTES = 800_000_000
@@ -33,6 +33,10 @@ def find_latest_run(root: Path) -> tuple[Path, dict]:
             or not isinstance(run, str) or not RUN_ID.fullmatch(run)
             or manifest.parent.name != run or manifest.parent.parent.name != day):
         raise ValueError("Daily manifest date/run ID does not match the archive path")
+    try:
+        datetime.strptime(run, "%Y%m%dT%H%M%S%fZ")
+    except ValueError as exc:
+        raise ValueError("Daily manifest run ID is not a valid UTC timestamp") from exc
     return manifest.parent, data
 
 
@@ -100,9 +104,10 @@ def prepare_publication(root: Path, feed: Path, dest: Path, capture_date: str,
         raise ValueError("Expected exactly one daily manifest")
     folder, manifest = find_latest_run(root)
     run = manifest["run_id"]
+    # The workflow's capture_date selects the race day. The run ID carries
+    # the UTC collection timestamp, which can fall on a different day.
     if (capture_status not in CAPTURE_STATUSES or manifest["status"] != capture_status
-            or manifest["date_oslo"] != capture_date
-            or not run.startswith(capture_date.replace("-", ""))):
+            or manifest["date_oslo"] != capture_date):
         raise ValueError("Capture status or date/run binding mismatch")
     if any(path.is_symlink() for path in folder.rglob("*")):
         raise ValueError("Unexpected symlink in original snapshot")
