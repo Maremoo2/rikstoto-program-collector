@@ -54,6 +54,42 @@ def test_publication_command_packages_verified_scope(tmp_path, status):
     assert (tmp_path / "github-output").is_file()
 
 
+@pytest.mark.parametrize(("run_date", "accepted"), [
+    ("20261018", True),  # Same day
+    ("20261017", True),  # Future race day
+    ("20261019", True),  # Historical race day
+    ("20261032", False),  # Invalid UTC collection date
+])
+def test_publication_keeps_race_day_separate_from_collection_date(tmp_path, run_date, accepted):
+    root, folder, _ = _fixture(tmp_path)
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    old_run = manifest["run_id"]
+    run = run_date + old_run[8:]
+    manifest.update(run_id=run, status="REVIEW_REQUIRED")
+    for receipt in manifest["requests"]:
+        for key in ("path", "raw_path"):
+            if key in receipt:
+                receipt[key] = receipt[key].replace(f"/{old_run}/", f"/{run}/")
+    if run != old_run:
+        folder = folder.rename(folder.with_name(run))
+    program_path = folder / "structured_program_day.json"
+    program = json.loads(program_path.read_bytes())
+    program["run_id"] = run
+    program_path.write_text(json.dumps(program), encoding="utf-8")
+    _write_manifest(folder, manifest)
+
+    if not accepted:
+        with pytest.raises(ValueError, match="valid UTC timestamp"):
+            main(_command(tmp_path, root))
+        assert not (tmp_path / "github-output").exists()
+        return
+
+    assert main(_command(tmp_path, root)) == 0
+    archive = tmp_path / "assets" / f"rikstoto-{DAY}-{run}.zip"
+    with zipfile.ZipFile(archive) as zipped:
+        assert zipped.read(f"{DAY}/{run}/manifest.json") == (folder / "manifest.json").read_bytes()
+
+
 def _command(tmp_path, root, status="REVIEW_REQUIRED", date=DAY):
     return ["--root", str(root), "--dest", str(tmp_path / "assets"),
             "--publication-feed", str(tmp_path / "feed"), "--capture-date", date,
