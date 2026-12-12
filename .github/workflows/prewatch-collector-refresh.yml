@@ -1,7 +1,7 @@
 name: P0 Pre-Watch Collector refresh pilot
 
 # Schedules the existing full-source Collector. No racing model changes.
-# Timeboxed from 2026-11-23 through 2026-12-08 (Europe/Oslo).
+# The owner sets PREWATCH_REFRESH_THROUGH_OSLO to the approved inclusive end date.
 # GitHub cron is best-effort; source observation timestamps, not trigger time, define freshness.
 on:
   schedule:
@@ -32,6 +32,7 @@ jobs:
         id: gate
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REFRESH_THROUGH_OSLO: ${{ vars.PREWATCH_REFRESH_THROUGH_OSLO }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'true' }}
         run: |
           python - <<'PY'
@@ -40,21 +41,20 @@ jobs:
           import os
 
           now = datetime.now(ZoneInfo("Europe/Oslo"))
-          first, last = date(2026, 11, 23), date(2026, 12, 8)
+          configured_end = os.environ["REFRESH_THROUGH_OSLO"]
+          last = date.fromisoformat(configured_end) if configured_end else None
           scheduled = os.environ["EVENT_NAME"] == "schedule"
           manually_armed = os.environ.get("DRY_RUN", "true").lower() == "false"
-          active = first <= now.date() <= last
+          active = last is not None and now.date() <= last
           dispatch = active and (scheduled or manually_armed)
-          expired = scheduled and now.date() > last
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write(f"dispatch={'true' if dispatch else 'false'}\n")
-              f.write(f"expired={'true' if expired else 'false'}\n")
               f.write(f"date_oslo={now.date().isoformat()}\n")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
               f.write("# P0 Pre-Watch Collector refresh gate\n")
               f.write(f"- Actual Oslo time: {now.isoformat()}\n")
               f.write(f"- Trigger: {os.environ['EVENT_NAME']}\n")
-              f.write(f"- Pilot window: {first} through {last}\n")
+              f.write(f"- Approved Oslo end date: {last}\n")
               f.write(f"- Manual dry run: {not manually_armed}\n")
               f.write(f"- Collector dispatch: {dispatch}\n")
               f.write("- Pre-Watch evaluates freshness from official starts/driverChanges observations, never from this trigger clock.\n")
@@ -72,11 +72,3 @@ jobs:
             --field "source_origin=prewatch_pilot" \
             --field "persist_archive=true"
           echo "Collector dispatch ACK for $LOCAL_DATE; NOT proof of completed source capture." >> "$GITHUB_STEP_SUMMARY"
-      - name: Self-disable expired timeboxed pilot
-        if: steps.gate.outputs.expired == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh workflow disable prewatch-collector-refresh.yml --repo "$GITHUB_REPOSITORY"
-          echo "Pilot expired; workflow disabled. Daily 07:00 Collector remains unchanged." >> "$GITHUB_STEP_SUMMARY"
