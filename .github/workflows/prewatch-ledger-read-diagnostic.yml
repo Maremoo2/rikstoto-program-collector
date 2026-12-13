@@ -214,6 +214,20 @@ jobs:
           test -s "$script"
           python3 "$script" --index "$RUNNER_TEMP/readback-input/prewatch_feed/index.json"
 
+      - name: Preserve authenticated release readback for isolated TEST
+        env:
+          RECEIPT: ${{ steps.readback.outputs.receipt }}
+        run: |
+          set -euo pipefail
+          test -n "$RECEIPT"
+          printf '%s' "$RECEIPT" > "$RUNNER_TEMP/prewatch-release-receipt.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prewatch-release-receipt-v1
+          path: ${{ runner.temp }}/prewatch-release-receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
   integration:
     needs: [release-probe, draft-readback]
     if: github.repository_id == '1424144324' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'full_integration' && inputs.approve_draft_readback == true
