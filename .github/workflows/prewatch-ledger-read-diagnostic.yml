@@ -181,7 +181,7 @@ jobs:
     env:
       COLLECTOR_RUN_ID: ${{ inputs.collector_run_id }}
     outputs:
-      receipt: ${{ steps.readback.outputs.receipt }}
+      sealed_receipt: ${{ steps.readback.outputs.receipt }}
     steps:
       - name: Validate existing source run and obtain index (no execution of artifact code)
         env:
@@ -207,12 +207,22 @@ jobs:
         id: readback
         env:
           GH_TOKEN: ${{ github.token }}
+          PREWATCH_TEST_RECEIPT_KEY: ${{ secrets.PREWATCH_TEST_RECEIPT_KEY }}
         run: |
           set -euo pipefail
           script="$RUNNER_TEMP/prewatch_release_readback.py"
           gh api "repos/$GITHUB_REPOSITORY/contents/collector/prewatch_release_readback.py?ref=$GITHUB_SHA" --jq '.content' | base64 -d > "$script"
           test -s "$script"
-          python3 "$script" --index "$RUNNER_TEMP/readback-input/prewatch_feed/index.json"
+          python3 -m pip install --quiet --target "$RUNNER_TEMP/receipt-crypto" 'cryptography>=42,<49'
+          PYTHONPATH="$RUNNER_TEMP/receipt-crypto" python3 "$script" \
+            --index "$RUNNER_TEMP/readback-input/prewatch_feed/index.json" \
+            --sealed-output "$RUNNER_TEMP/prewatch-release-receipt.b64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prewatch-release-receipt-v1
+          path: ${{ runner.temp }}/prewatch-release-receipt.b64
+          if-no-files-found: error
+          retention-days: 1
 
   integration:
     needs: [release-probe, draft-readback]
@@ -252,6 +262,10 @@ jobs:
             test -s "$RUNNER_TEMP/pinned-code/collector/$name.py"
           done
           gh run download "$COLLECTOR_RUN_ID" --repo "$GITHUB_REPOSITORY" --name prewatch-bridge-fallback --dir "$RUNNER_TEMP/source-input"
+          gh api "repos/$GITHUB_REPOSITORY/contents/collector/prewatch_release_readback.py?ref=$GITHUB_SHA" \
+            --jq '.content' | base64 -d > "$RUNNER_TEMP/pinned-code/collector/secure_release_readback.py"
+          test -s "$RUNNER_TEMP/pinned-code/collector/secure_release_readback.py"
+          python3 -m pip install --quiet --target "$RUNNER_TEMP/receipt-crypto" 'cryptography>=42,<49'
           echo "PINNED_SOURCE_INPUT_READY"
       - name: Require configured read-only identity
         env:
@@ -274,20 +288,28 @@ jobs:
           export_environment_variables: false
       - name: Full Ledger and source integration (no publication)
         env:
-          PREWATCH_LIVE_RELEASE_RECEIPT: ${{ needs.draft-readback.outputs.receipt }}
+          SEALED_RECEIPT: ${{ needs.draft-readback.outputs.sealed_receipt }}
+          PREWATCH_TEST_RECEIPT_KEY: ${{ secrets.PREWATCH_TEST_RECEIPT_KEY }}
           PREWATCH_LEDGER_SPREADSHEET_ID: ${{ secrets.PREWATCH_LEDGER_SPREADSHEET_ID }}
           PREWATCH_LEDGER_ACCESS_TOKEN: ${{ steps.integration_auth.outputs.access_token }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pinned-code"
-          python3 - <<'PY'
+          PYTHONPATH="$RUNNER_TEMP/receipt-crypto" python3 - <<'PY'
           import json, os, re, sys
           from datetime import datetime
           from pathlib import Path
           from zoneinfo import ZoneInfo
           from collector.prewatch_ledger_reader import read_live
           from collector.prewatch_ready_integration import main
+          from collector.secure_release_readback import open_receipt, receipt_cipher, receipt_context
           try:
+              context = receipt_context(os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
+                                        os.environ["COLLECTOR_RUN_ID"])
+              os.environ["PREWATCH_LIVE_RELEASE_RECEIPT"] = open_receipt(
+                  os.environ["SEALED_RECEIPT"], receipt_cipher(os.environ.get("PREWATCH_TEST_RECEIPT_KEY")),
+                  context,
+              )
               if not os.environ.get("PREWATCH_LIVE_RELEASE_RECEIPT"):
                   raise ValueError("RELEASE_RECEIPT_MISSING")
               if not os.environ.get("PREWATCH_LEDGER_ACCESS_TOKEN"):
