@@ -1,13 +1,14 @@
 """Collector-local, read-only acceptance using pinned Betting TEST primitives."""
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 
 from . import prewatch_release_readback as releases
 from .prewatch_ready import build_ready, stamp
 from .prewatch_ready_integration import prepare, verify_sources
+from .prewatch_shadow_mailbox import current_archive, final_gate, final_ledger, recheck_roster
 
 UTC = timezone.utc
 APPROVAL = "COLLECTOR_TEST_PREFLIGHT_ONLY"
@@ -28,6 +29,27 @@ def require_context(env):
     }
     if not all(env.get(key) == value for key, value in expected.items()):
         raise ValueError("COLLECTOR_TEST_CONTEXT_INVALID")
+
+
+def recheck_sources(test_runtime, packet, archive, index, *, clock):
+    sha = test_runtime.writer.digest(packet)
+    adapted = test_runtime.adapt_ready_packet(packet, expected_packet_sha256=sha)
+    cutoff = min(adapted["deadline"], adapted["start"] - timedelta(minutes=4))
+    test_runtime.require(clock() < cutoff, "LIVE_CUTOFF")
+
+    # Complete the paginated draft inventory before taking the roster and Ledger
+    # observations. The final gate still measures all three on the real clock.
+    archive_at = current_archive(index, clock=clock)
+    test_runtime.require(clock() < cutoff, "LIVE_CUTOFF")
+    roster_at = recheck_roster(packet, archive, clock=clock)
+    ledger = final_ledger(packet, clock=clock)
+    at = final_gate(packet, roster_at, archive_at, ledger, clock=clock)
+    test_runtime.require(at < cutoff, "LIVE_CUTOFF")
+    return {
+        "archive_recheck_age_seconds": (at - archive_at).total_seconds(),
+        "roster_recheck_age_seconds": (at - roster_at).total_seconds(),
+        "ledger_recheck_age_seconds": (at - stamp(ledger["read_finished_utc"])).total_seconds(),
+    }
 
 
 def run(env, clock=lambda: datetime.now(UTC)):
@@ -62,7 +84,7 @@ def run(env, clock=lambda: datetime.now(UTC)):
             packet = prepare(feed, archive, notes, receipt["records"], source_at,
                              read_ledger=True, release_receipt=receipt)
             test_runtime.require(packet["status"] == "SOURCE_READY", "NO_ELIGIBLE_RACE")
-            test_runtime.fresh_rechecks(packet, archive, index)
+            rechecks = recheck_sources(test_runtime, packet, archive, index, clock=clock)
             summary = {
                 "status": "COLLECTOR_ISOLATED_TEST_PASS",
                 "negative_replay": rejection["reason"],
@@ -73,6 +95,7 @@ def run(env, clock=lambda: datetime.now(UTC)):
                 "bridge_sha256": artifact_hash,
                 "receipt_age_seconds": receipt_age,
                 "source_age_seconds": (source_at - observed).total_seconds(),
+                **rechecks,
             }
     finally:
         after = test_runtime.snapshot(book)
