@@ -214,20 +214,6 @@ jobs:
           test -s "$script"
           python3 "$script" --index "$RUNNER_TEMP/readback-input/prewatch_feed/index.json"
 
-      - name: Preserve authenticated release readback for isolated TEST
-        env:
-          RECEIPT: ${{ steps.readback.outputs.receipt }}
-        run: |
-          set -euo pipefail
-          test -n "$RECEIPT"
-          printf '%s' "$RECEIPT" > "$RUNNER_TEMP/prewatch-release-receipt.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: prewatch-release-receipt-v1
-          path: ${{ runner.temp }}/prewatch-release-receipt.json
-          if-no-files-found: error
-          retention-days: 1
-
   integration:
     needs: [release-probe, draft-readback]
     if: github.repository_id == '1424144324' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'full_integration' && inputs.approve_draft_readback == true
@@ -321,6 +307,10 @@ jobs:
               out = Path(os.environ["RUNNER_TEMP"]) / "integration-diagnostic.json"
               sys.argv = ["prewatch_ready_integration", "--feed", str(feed), "--archive", str(archives[0]),
                           "--notes", str(assets / "release_notes.md"), "--output", str(out), "--read-ledger"]
+              receipt_finished = datetime.fromisoformat(
+                  json.loads(os.environ["PREWATCH_LIVE_RELEASE_RECEIPT"])["read_finished_utc"]
+              )
+              receipt_age = (datetime.now(ZoneInfo("UTC")) - receipt_finished).total_seconds()
               main()
               packet = json.loads(out.read_text())
               if packet["diagnostic_status"] != "LIVE_LEDGER_SOURCE_DIAGNOSTIC" or packet["replay_only"] or packet["operational_publication_allowed"] or packet["bet_authority"] or packet["phase_a_completed"]:
@@ -329,7 +319,9 @@ jobs:
                   out.unlink()
                   raise ValueError("NO_ELIGIBLE_RACE_IS_NOT_LIVE_READY_PROOF")
               out.unlink()
-              print("FULL_INTEGRATION_DIAGNOSTIC_PASS")
+              # Only an aggregate age leaves the same-run job boundary.
+              print(json.dumps({"status":"FULL_INTEGRATION_DIAGNOSTIC_PASS",
+                                "receipt_age_before_validation_seconds":receipt_age}))
           except Exception as exc:
               code = str(exc)
               print(code if re.fullmatch(r"[A-Z][A-Z0-9_]{2,79}", code) else "INTEGRATION_DIAGNOSTIC_FAILED")
