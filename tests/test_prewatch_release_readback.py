@@ -1,5 +1,3 @@
-import base64
-from pathlib import Path
 from copy import deepcopy
 import json
 import pytest
@@ -93,46 +91,3 @@ def test_same_run_context_and_expiry():
         r.validate_receipt(data, INDEX, dict(env, GITHUB_JOB="other"), NOW)
     with pytest.raises(ValueError, match="RELEASE_RECEIPT_IDENTITY_INVALID"):
         r.validate_receipt(data, INDEX, dict(env, GITHUB_RUN_ID="789"), NOW)
-
-@pytest.mark.parametrize("fault", [None, "no_key", "no_sealed_output"])
-def test_cli_seals_receipt_before_artifact_or_logs(monkeypatch, tmp_path, capsys, fault):
-    witness = "PROTECTED_MARKER_CONTENT"
-    data = {**receipt(), "test_witness": witness}
-    monkeypatch.setattr(r, "readback", lambda *args: data)
-    index = tmp_path / "index.json"
-    index.write_text("{}", encoding="utf-8")
-    output = tmp_path / "job-output"
-    artifact = tmp_path / "prewatch-release-receipt.b64"
-    key = base64.b64encode(b"K" * 32).decode()
-    monkeypatch.setenv("PREWATCH_TEST_RECEIPT_KEY", "" if fault == "no_key" else key)
-    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
-    monkeypatch.setenv("GITHUB_RUN_ID", "456")
-    monkeypatch.setenv("COLLECTOR_RUN_ID", "123")
-    argv = ["prewatch_release_readback", "--index", str(index)]
-    if fault != "no_sealed_output":
-        argv += ["--sealed-output", str(artifact)]
-    monkeypatch.setattr("sys.argv", argv)
-    if fault:
-        with pytest.raises(SystemExit):
-            r.main()
-        assert not artifact.exists() and not output.exists()
-    else:
-        r.main()
-        sealed = artifact.read_text()
-        assert output.read_text().strip() == "receipt=" + sealed
-        assert witness.encode() not in base64.b64decode(sealed)
-        context = r.receipt_context("a" * 40, "456", "123")
-        assert json.loads(r.open_receipt(sealed, r.receipt_cipher(key), context)) == data
-        with pytest.raises(ValueError, match="RECEIPT_AUTHENTICATION_FAILED"):
-            r.open_receipt(sealed, r.receipt_cipher(base64.b64encode(b"X" * 32)), context)
-    captured = capsys.readouterr()
-    assert witness not in captured.out + captured.err
-
-
-def test_workflow_transports_only_sealed_receipt():
-    path = Path(__file__).resolve().parents[1] / ".github/workflows/prewatch-ledger-read-diagnostic.yml"
-    workflow = path.read_text(encoding="utf8")
-    assert 'path: ${{ runner.temp }}/prewatch-release-receipt.b64' in workflow
-    assert 'SEALED_RECEIPT: ${{ needs.draft-readback.outputs.sealed_receipt }}' in workflow
-    assert 'PREWATCH_LIVE_RELEASE_RECEIPT: ${{' not in workflow

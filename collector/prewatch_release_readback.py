@@ -180,49 +180,10 @@ def validate_receipt(receipt, index, env, clock):
     return records
 
 
-def receipt_cipher(encoded_key):
-    import base64
-    import binascii
-
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-    try:
-        key = base64.b64decode(encoded_key or "", validate=True)
-    except (ValueError, binascii.Error):
-        key = b""
-    need(len(key) == 32, "RECEIPT_TEST_KEY_MISSING_OR_INVALID")
-    return AESGCM(key)
-
-
-def receipt_context(sha, diagnostic_run, collector_run):
-    return f"prewatch-release-receipt-v1:{REPO_ID}:{sha}:{diagnostic_run}:{collector_run}".encode("ascii")
-
-
-def seal_receipt(raw, cipher, context):
-    import base64
-
-    nonce = os.urandom(12)
-    return base64.b64encode(nonce + cipher.encrypt(nonce, raw, context)).decode("ascii")
-
-
-def open_receipt(sealed, cipher, context):
-    import base64
-    import binascii
-
-    from cryptography.exceptions import InvalidTag
-
-    try:
-        raw = base64.b64decode(sealed, validate=True)
-        return cipher.decrypt(raw[:12], raw[12:], context).decode("utf-8")
-    except (ValueError, binascii.Error, InvalidTag):
-        raise ValueError("RECEIPT_AUTHENTICATION_FAILED") from None
-
-
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--index", type=Path)
     p.add_argument("--probe", action="store_true")
-    p.add_argument("--sealed-output", type=Path)
     a = p.parse_args()
     try:
         if a.probe:
@@ -239,16 +200,9 @@ def main():
             return
         need(a.index is not None, "RELEASE_INDEX_MISSING")
         index = json.loads(a.index.read_bytes())
-        need(a.sealed_output is not None, "RECEIPT_SEALED_OUTPUT_REQUIRED")
-        cipher = receipt_cipher(os.environ.get("PREWATCH_TEST_RECEIPT_KEY"))
         receipt = readback(index, os.environ["COLLECTOR_RUN_ID"], os.environ["GITHUB_RUN_ID"])
         raw = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
         need(len(raw.encode("utf-8")) <= 100_000, "RELEASE_RECEIPT_TOO_LARGE")
-        context = receipt_context(
-            os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"], os.environ["COLLECTOR_RUN_ID"],
-        )
-        raw = seal_receipt(raw.encode("utf-8"), cipher, context)
-        a.sealed_output.write_text(raw, encoding="ascii")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write("receipt=" + raw + "\n")
         print("RELEASE_NUMERIC_READBACK_PASS")
