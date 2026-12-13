@@ -13,6 +13,7 @@ on:
           - shadow_preflight
           - shadow_publish
           - shadow_consume
+          - isolated_test
       approve_draft_readback:
         description: "Explicit approval of draft-capable GitHub token for integration or shadow"
         type: boolean
@@ -23,6 +24,10 @@ on:
         default: false
       shadow_approval:
         description: "Publish only: exact owner approval PUBLISH_SHADOW_ONLY_458013574"
+        type: string
+        required: false
+      isolated_test_approval:
+        description: "Isolated TEST only: enter COLLECTOR_TEST_PREFLIGHT_ONLY"
         type: string
         required: false
       collector_run_id:
@@ -307,6 +312,10 @@ jobs:
               out = Path(os.environ["RUNNER_TEMP"]) / "integration-diagnostic.json"
               sys.argv = ["prewatch_ready_integration", "--feed", str(feed), "--archive", str(archives[0]),
                           "--notes", str(assets / "release_notes.md"), "--output", str(out), "--read-ledger"]
+              receipt_finished = datetime.fromisoformat(
+                  json.loads(os.environ["PREWATCH_LIVE_RELEASE_RECEIPT"])["read_finished_utc"]
+              )
+              receipt_age = (datetime.now(ZoneInfo("UTC")) - receipt_finished).total_seconds()
               main()
               packet = json.loads(out.read_text())
               if packet["diagnostic_status"] != "LIVE_LEDGER_SOURCE_DIAGNOSTIC" or packet["replay_only"] or packet["operational_publication_allowed"] or packet["bet_authority"] or packet["phase_a_completed"]:
@@ -315,7 +324,9 @@ jobs:
                   out.unlink()
                   raise ValueError("NO_ELIGIBLE_RACE_IS_NOT_LIVE_READY_PROOF")
               out.unlink()
-              print("FULL_INTEGRATION_DIAGNOSTIC_PASS")
+              # Only an aggregate age leaves the same-run job boundary.
+              print(json.dumps({"status":"FULL_INTEGRATION_DIAGNOSTIC_PASS",
+                                "receipt_age_before_validation_seconds":receipt_age}))
           except Exception as exc:
               code = str(exc)
               print(code if re.fullmatch(r"[A-Z][A-Z0-9_]{2,79}", code) else "INTEGRATION_DIAGNOSTIC_FAILED")
@@ -401,3 +412,69 @@ jobs:
     permissions: {}
     steps:
       - run: echo SHADOW_APPROVAL_REQUIRED; exit 1
+
+  isolated-test:
+    if: github.repository == 'Maremoo2/rikstoto-program-collector' && github.repository_id == '1424144324' && github.actor == 'Maremoo2' && github.actor_id == '157383570' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'isolated_test' && inputs.approve_draft_readback == true && inputs.isolated_test_approval == 'COLLECTOR_TEST_PREFLIGHT_ONLY'
+    environment: prewatch-isolated-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: collector-prewatch-isolated-test
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Maremoo2/Betting
+          ref: 0751e79c2127f9042ed7165871dbe09c548c0f68
+          path: betting-test-runtime
+          persist-credentials: false
+      - name: Install exact Betting TEST runtime
+        run: |
+          set -euo pipefail
+          test "$(git -C betting-test-runtime rev-parse HEAD)" = 0751e79c2127f9042ed7165871dbe09c548c0f68
+          python3 -m venv "$RUNNER_TEMP/prewatch-test-venv"
+          "$RUNNER_TEMP/prewatch-test-venv/bin/python" -m pip install './betting-test-runtime[sheets]'
+      - name: Require separate configured production Viewer
+        env:
+          READER: ${{ vars.PREWATCH_LEDGER_READER_SA }}
+        run: test "$READER" = 'prewatch-ledger-reader@betting-prewatch.iam.gserviceaccount.com'
+      - name: Obtain TEST Viewer credential
+        id: isolated_auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: projects/275650506784/locations/global/workloadIdentityPools/github-prewatch/providers/collector-isolated-test
+          service_account: prewatch-test-ledger@betting-prewatch.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_lifetime: 300s
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Obtain independent production Viewer credential
+        id: isolated_reader_auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: ${{ vars.PREWATCH_WIF_PROVIDER }}
+          service_account: ${{ vars.PREWATCH_LEDGER_READER_SA }}
+          token_format: access_token
+          access_token_lifetime: 300s
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Authenticate originals and run the isolated TEST contracts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLECTOR_RUN_ID: ${{ inputs.collector_run_id }}
+          COLLECTOR_TEST_APPROVAL: ${{ inputs.isolated_test_approval }}
+          PREWATCH_TEST_SPREADSHEET_ID: ${{ secrets.PREWATCH_TEST_SPREADSHEET_ID }}
+          PREWATCH_TEST_ACCESS_TOKEN: ${{ steps.isolated_auth.outputs.access_token }}
+          PREWATCH_LEDGER_SPREADSHEET_ID: ${{ secrets.PREWATCH_LEDGER_SPREADSHEET_ID }}
+          PREWATCH_LEDGER_ACCESS_TOKEN: ${{ steps.isolated_reader_auth.outputs.access_token }}
+        run: '"$RUNNER_TEMP/prewatch-test-venv/bin/python" -m collector.prewatch_isolated_runtime'
