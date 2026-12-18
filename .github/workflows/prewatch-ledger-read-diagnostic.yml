@@ -14,6 +14,8 @@ on:
           - shadow_publish
           - shadow_consume
           - isolated_test
+          - isolated_write_check
+          - isolated_write
       approve_draft_readback:
         description: "Explicit approval of draft-capable GitHub token for integration or shadow"
         type: boolean
@@ -28,6 +30,10 @@ on:
         required: false
       isolated_test_approval:
         description: "Isolated TEST only: enter COLLECTOR_TEST_PREFLIGHT_ONLY"
+        type: string
+        required: false
+      isolated_write_approval:
+        description: "Positive isolated TEST only: enter ONE_ATOMIC_PHASE_A_TEST_ONLY"
         type: string
         required: false
       collector_run_id:
@@ -478,3 +484,72 @@ jobs:
           PREWATCH_LEDGER_SPREADSHEET_ID: ${{ secrets.PREWATCH_LEDGER_SPREADSHEET_ID }}
           PREWATCH_LEDGER_ACCESS_TOKEN: ${{ steps.isolated_reader_auth.outputs.access_token }}
         run: '"$RUNNER_TEMP/prewatch-test-venv/bin/python" -m collector.prewatch_isolated_runtime'
+
+
+  isolated-write:
+    if: github.repository == 'Maremoo2/rikstoto-program-collector' && github.repository_id == '1424144324' && github.actor == 'Maremoo2' && github.actor_id == '157383570' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mode == 'isolated_write_check' || inputs.mode == 'isolated_write') && inputs.approve_draft_readback == true && inputs.isolated_write_approval == 'ONE_ATOMIC_PHASE_A_TEST_ONLY' && github.run_attempt == 1
+    environment: prewatch-isolated-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: collector-prewatch-isolated-test
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Maremoo2/Betting
+          ref: 20103ba8a103401184bfe74bfef2bae381e3b93f
+          path: betting-test-runtime
+          persist-credentials: false
+      - name: Install exact Betting TEST runtime
+        run: |
+          set -euo pipefail
+          test "$(git -C betting-test-runtime rev-parse HEAD)" = 20103ba8a103401184bfe74bfef2bae381e3b93f
+          python3 -m venv "$RUNNER_TEMP/prewatch-test-venv"
+          "$RUNNER_TEMP/prewatch-test-venv/bin/python" -m pip install './betting-test-runtime[sheets]'
+      - name: Require separate configured production Viewer
+        env:
+          READER: ${{ vars.PREWATCH_LEDGER_READER_SA }}
+        run: test "$READER" = 'prewatch-ledger-reader@betting-prewatch.iam.gserviceaccount.com'
+      - name: Obtain mode-specific TEST credential
+        id: isolated_auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: projects/275650506784/locations/global/workloadIdentityPools/github-prewatch/providers/collector-isolated-test
+          service_account: prewatch-test-ledger@betting-prewatch.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_lifetime: 300s
+          access_token_scopes: ${{ inputs.mode == 'isolated_write' && 'https://www.googleapis.com/auth/spreadsheets' || 'https://www.googleapis.com/auth/spreadsheets.readonly' }}
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Obtain independent production Viewer credential
+        id: isolated_reader_auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: ${{ vars.PREWATCH_WIF_PROVIDER }}
+          service_account: ${{ vars.PREWATCH_LEDGER_READER_SA }}
+          token_format: access_token
+          access_token_lifetime: 300s
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets.readonly
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Run approved isolated writer or read-only operator check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLECTOR_RUN_ID: ${{ inputs.collector_run_id }}
+          COLLECTOR_TEST_APPROVAL: ${{ inputs.isolated_write_approval }}
+          OPERATOR_MODE: ${{ inputs.mode }}
+          OPERATOR_APPROVAL_B64: ${{ secrets.PREWATCH_APPROVED_TEST_OPERATION }}
+          PREWATCH_TEST_SPREADSHEET_ID: ${{ secrets.PREWATCH_TEST_SPREADSHEET_ID }}
+          PREWATCH_TEST_ACCESS_TOKEN: ${{ steps.isolated_auth.outputs.access_token }}
+          PREWATCH_LEDGER_SPREADSHEET_ID: ${{ secrets.PREWATCH_LEDGER_SPREADSHEET_ID }}
+          PREWATCH_LEDGER_ACCESS_TOKEN: ${{ steps.isolated_reader_auth.outputs.access_token }}
+        run: '"$RUNNER_TEMP/prewatch-test-venv/bin/python" -m collector.prewatch_positive_test'
