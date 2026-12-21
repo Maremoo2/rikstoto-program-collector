@@ -106,3 +106,17 @@ def test_oversized_or_noncompressed_approval_is_rejected():
     env["OPERATOR_APPROVAL_B64"] = json.dumps(bound)
     with pytest.raises(ValueError, match="POSITIVE_TEST_APPROVAL_INVALID"):
         operator.approved_input(env, digest)
+
+
+def test_pinned_bridge_rejects_incorrect_collector_sha(monkeypatch, tmp_path):
+    runtime = pytest.importorskip("hbi.phase_a_test_runtime")
+
+    source_sha = "a" * 40
+    run = {
+        "id": 456, "head_sha": "b" * 40,
+        "repository": {"id": runtime.SOURCE_ID},
+        "head_repository": {"id": runtime.SOURCE_ID},
+    }
+    monkeypatch.setattr(runtime, "gh_bytes", lambda _: json.dumps(run).encode())
+    with pytest.raises(ValueError, match="COLLECTOR_RUN_NOT_APPROVED"):
+        runtime.verified_bridge("456", tmp_path, source_sha=source_sha)

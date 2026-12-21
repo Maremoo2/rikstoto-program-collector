@@ -14,3 +14,43 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest -q
+
+  operator-pin:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read the protected operator pin
+        id: pin
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          workflow = Path(".github/workflows/prewatch-ledger-read-diagnostic.yml").read_text()
+          operator = workflow.split("\n  isolated-write:\n", 1)[1]
+          pin, = re.findall(r"^ +ref: ([a-f0-9]{40})$", operator, re.MULTILINE)
+          assert f'= {pin}' in operator
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"sha={pin}", file=output)
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: Maremoo2/Betting
+          ref: ${{ steps.pin.outputs.sha }}
+          path: betting-test-runtime
+          persist-credentials: false
+      - name: Test the pinned bridge interface
+        env:
+          PYTHONPATH: betting-test-runtime/src
+        run: |
+          python -m pip install ./betting-test-runtime pytest
+          python -m pytest -q tests/test_prewatch_positive_test.py -k pinned_bridge
