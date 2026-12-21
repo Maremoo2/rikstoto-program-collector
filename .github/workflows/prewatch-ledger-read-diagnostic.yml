@@ -506,13 +506,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Maremoo2/Betting
-          ref: 20103ba8a103401184bfe74bfef2bae381e3b93f
+          ref: 3ffcfe54fdd3c16052371877258bb825cc74d59c
           path: betting-test-runtime
           persist-credentials: false
       - name: Install exact Betting TEST runtime
         run: |
           set -euo pipefail
-          test "$(git -C betting-test-runtime rev-parse HEAD)" = 20103ba8a103401184bfe74bfef2bae381e3b93f
+          test "$(git -C betting-test-runtime rev-parse HEAD)" = 3ffcfe54fdd3c16052371877258bb825cc74d59c
           python3 -m venv "$RUNNER_TEMP/prewatch-test-venv"
           "$RUNNER_TEMP/prewatch-test-venv/bin/python" -m pip install './betting-test-runtime[sheets]'
       - name: Require separate configured production Viewer
